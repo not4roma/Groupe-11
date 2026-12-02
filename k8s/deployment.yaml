@@ -3,7 +3,7 @@ kind: Deployment
 metadata:
   name: petitpanier
 spec:
-  replicas: 1
+  replicas: 4
   selector:
     matchLabels:
       app: petitpanier
