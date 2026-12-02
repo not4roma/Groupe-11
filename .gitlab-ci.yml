@@ -1,0 +1,68 @@
+# Défi 7 — Pipeline CI/CD PetitPanier (Groupe 11)
+# 4 jobs, un par étape du tableau 7.1 : build -> test -> publish -> deploy
+#
+# Variables CI/CD à définir dans GitLab (Settings > CI/CD > Variables), masquées et protégées :
+#   KUBECONFIG_FILE : (type "File") configuration d'accès au cluster Kubernetes
+# Les variables CI_REGISTRY, CI_REGISTRY_USER, CI_REGISTRY_PASSWORD et CI_REGISTRY_IMAGE
+# sont fournies automatiquement par GitLab. Aucun mot de passe n'est écrit dans ce fichier.
+
+stages:
+  - build
+  - test
+  - publish
+  - deploy
+
+variables:
+  # Image taguée avec l'identifiant du commit (unique et immuable), jamais "latest"
+  IMAGE: "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA"
+  DOCKER_TLS_CERTDIR: "/certs"
+
+default:
+  image: docker:27
+  services:
+    - docker:27-dind
+
+build:
+  stage: build
+  script:
+    - docker build -t "$IMAGE" .
+    # L'image est transmise aux jobs suivants sous forme d'archive
+    - docker save "$IMAGE" -o image.tar
+  artifacts:
+    paths:
+      - image.tar
+    expire_in: 1 hour
+
+test:
+  stage: test
+  script:
+    - docker load -i image.tar
+    - docker run -d --name app -p 8080:8080 "$IMAGE"
+    - sleep 3
+    # Le site doit répondre et afficher la page PetitPanier (dans dind, le conteneur est joignable via l'hôte "docker")
+    - wget -qO- http://docker:8080/ | grep "PetitPanier"
+
+publish:
+  stage: publish
+  script:
+    - docker load -i image.tar
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+    - docker push "$IMAGE"
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+
+deploy:
+  stage: deploy
+  image:
+    name: bitnami/kubectl:latest
+    entrypoint: [""]
+  services: []
+  script:
+    - export KUBECONFIG="$KUBECONFIG_FILE"
+    - kubectl set image deployment/petitpanier web="$IMAGE"
+    # Si les nouveaux Pods ne deviennent pas prêts (readinessProbe), on revient à la version précédente
+    - kubectl rollout status deployment/petitpanier --timeout=120s || (kubectl rollout undo deployment/petitpanier && exit 1)
+  environment:
+    name: production
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
